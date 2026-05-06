@@ -1,0 +1,130 @@
+# ===== Project Specific (Additions for your tree) =====
+# Massive installers
+cuda_*.run*
+
+# Outputs and intermediate files
+output/
+clean_ply/
+*.csv
+output_quality.csv
+
+# Weights & Biases local logs
+wandb/
+
+# MLflow tracking
+mlruns/
+mlflow.db
+
+# ===== Data (large files — use DVC) =====
+# Ignore everything inside data/ by default to catch all custom subfolders...
+data/*
+# ...but explicitly keep the data folder structure if needed
+!.gitkeep
+
+# Extensions
+*.png
+*.jpg
+*.jpeg
+*.tiff
+*.exr
+*.npy
+*.npz
+*.ply      # Point cloud files
+*.svo      # ZED camera files
+*.svo2     # ZED camera files (newer format)
+
+# ===== Models & Weights =====
+models/*.pkl
+models/*.pt
+models/*.pth
+models/*.onnx
+models/*.tflite
+models/gan_weights/
+models/litept_v4/
+models/mask2former_rgbd/
+models/pointnet_3d/
+models/rgb_only/
+models/sam_weights/
+sam2/checkpoints/
+!models/model_metadata.yaml
+
+# ===== Secrets =====
+config/secrets.yaml
+.env
+
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+
+# ===== Environments =====
+venv/
+.venv/
+env/
+.conda/
+
+# ===== IDE =====
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# ===== Jupyter =====
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+
+# ===== DVC =====
+/data/*.dvc
+/data/Branch/*.zip
+
+# ===== OS =====
+.DS_Store
+Thumbs.db
+
+# ===== Logs =====
+*.log
+logs/
+src/datapreprocess/logs/
+
+# ===== Docker =====
+docker-compose.override.yml
+
+# ===== Reports (keep structure, ignore heavy outputs) =====
+reports/figures/*.png
+reports/figures/*.pdf
+reports/*.json
+
+# Virtual environment
+.venv/
+
+# Model weights
+models/
+*.pth
+*.pt
+*.ckpt
+
+# Large data files
+src/data/
+output/
+*.ply
+*.npy
+*.svo2
+*.zstd.run
+*.zip
+
+# ZED SDK
+*.run
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Reports/figures (keep structure, not files)
+reports/figures/*
+!reports/figures/.gitkeep

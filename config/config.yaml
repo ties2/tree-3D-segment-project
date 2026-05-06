@@ -1,0 +1,550 @@
+# =============================================================================
+# Peren 2.0 — Unified Pipeline Configuration
+# =============================================================================
+# Single source of truth for ALL scripts:
+#   train, inference, preprocess, skeleton, pruning, RGB+Depth, deployment.
+#
+# ALL PATHS are relative to $PEREN_ROOT (set by: source setup_env.sh)
+# Never use absolute paths like /home/student/...
+#
+# Usage:
+#   python src/models/train_litept.py      --config config/config.yaml --dataset hops
+#   python src/models/inference_litept.py  --config config/config.yaml --dataset zed
+#   python scripts/skeletonize.py          --config config/config.yaml
+#   python scripts/peren_pipeline_old.py         --config config/config.yaml
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# PROJECT
+# -----------------------------------------------------------------------------
+project:
+  name: "peren2"
+  version: "2.0.0"
+  seed: 42
+
+# -----------------------------------------------------------------------------
+# PATHS — all relative to $PEREN_ROOT (resolved by config_loader.py)
+# -----------------------------------------------------------------------------
+paths:
+  data_raw:        "data/raw"
+  data_processed:  "data/processed"
+  data_interim:    "data/interim"
+  data_external:   "data/external"
+  output_root:     "output"
+  models:          "models"
+  reports:         "reports"
+  logs:            "logs"                 # centralized log directory
+
+# -----------------------------------------------------------------------------
+# LOGGING — all logs go to $PEREN_ROOT/logs/
+# -----------------------------------------------------------------------------
+logging:
+  level: "INFO"                           # DEBUG | INFO | WARNING | ERROR
+  format: "%(asctime)s [%(name)s] %(levelname)s: %(message)s"
+  date_format: "%Y-%m-%d %H:%M:%S"
+  log_dir: "logs"                         # relative to $PEREN_ROOT
+  files:
+    pipeline:      "pipeline.log"
+    training:      "training.log"
+    inference:     "inference.log"
+    preprocessing: "preprocessing.log"
+    skeleton:      "skeletonization.log"
+    pruning:       "pruning.log"
+    rgbd:          "rgbd_pipeline.log"
+
+# -----------------------------------------------------------------------------
+# EXPERIMENT TRACKING
+# -----------------------------------------------------------------------------
+tracking:
+  backend: "mlflow"                       # mlflow | wandb | tensorboard
+
+  mlflow:
+    tracking_uri: "mlruns"                # relative → $PEREN_ROOT/mlruns
+    experiment_name: "peren2"
+    log_artifacts: true                   # save model checkpoints as artifacts
+    log_params: true                      # log all config as params
+    tags:
+      project: "peren2"
+      author: "nirvana"
+
+  wandb:
+    project: "peren2"
+    entity: null                          # your wandb username
+    mode: "offline"                       # online | offline | disabled
+
+  tensorboard:
+    log_dir: "logs/tensorboard"
+
+# -----------------------------------------------------------------------------
+# HARDWARE
+# -----------------------------------------------------------------------------
+hardware:
+  device: "auto"                          # auto | cuda | cpu
+  num_workers: 4
+  pin_memory: true
+  mixed_precision: false                  # AMP fp16 — disable if causing issues
+
+# =============================================================================
+# MODEL — LitePT architecture (must match between train and inference)
+# =============================================================================
+model:
+  # Input feature channels:
+  #   0-2   X_c  Y_c  Z_c       centred XYZ
+  #   3-5   Nx   Ny   Nz        surface normals
+  #   6     z_norm              0-1 relative height
+  #   7-10  lin plan sph dist   geometric descriptors (PCA)
+  #   11-13 R    G    B         colour (zeros if not present)
+  in_channels: 14
+  num_classes: 4
+  class_names:
+    - background
+    - trunk
+    - branch
+    - pole
+
+  # LitePT backbone dimensions
+  # Rule: channels % heads == 0  AND  (channels/heads) % 6 == 0  (RoPE)
+  enc_depths:   [2, 2, 2, 6, 2]
+  enc_channels: [36, 72, 144, 288, 576]
+  enc_num_head: [2,  4,   8,  16,  32]
+  dec_depths:   [2, 2, 2, 2]
+  dec_channels: [72, 72, 144, 288]
+  dec_num_head: [4,  4,   8,  16]
+
+  # MLP classifier head
+  classifier_hidden: [128, 64]
+  dropout_train: 0.3
+  dropout_infer: 0.0
+
+  # Grid resolution for PointROPE (metres)
+  grid_size: 0.02
+
+  # Coordinate clamp to prevent Z-order overflow
+  coord_clamp: 15.0
+
+# =============================================================================
+# 2D SEGMENTATION — RGB+Depth pipeline (Plan B2)
+# =============================================================================
+segmentation_2d:
+  model: "unetpp"                         # unetpp | deeplabv3plus | mask2former
+  backbone: "resnet50"
+  pretrained: true
+  num_classes: 6                          # 0-5 (background + 5 tree classes)
+  class_names:
+    - background
+    - main_branch
+    - fruiting_branch
+    - dead_wood
+    - water_sprout
+    - pole
+
+  training:
+    epochs: 100
+    batch_size: 8
+    learning_rate: 1.0e-4
+    optimizer: "adamw"
+    weight_decay: 1.0e-4
+    scheduler: "cosine"
+    warmup_epochs: 5
+    loss:
+      focal_alpha: 0.25
+      focal_gamma: 2.0
+      dice_weight: 1.0
+
+  evaluation:
+    iou_thresholds: [0.5, 0.75]
+    min_score: 0.5
+
+# =============================================================================
+# DEPTH ESTIMATION
+# =============================================================================
+depth:
+  model: "foundation_stereo"              # foundation_stereo | midas | depth_anything
+  pretrained_weights: null
+  fusion:
+    enabled: true
+    stereo_weight: 0.7
+    monocular_weight: 0.3
+
+  training:
+    epochs: 60
+    batch_size: 4
+    learning_rate: 5.0e-5
+    loss: "scale_invariant"
+
+  evaluation:
+    max_depth_m: 5.0
+    metrics:
+      - mae
+      - rmse
+      - delta_1.25
+
+# =============================================================================
+# TRAINING — 3D LitePT shared defaults (overridden per dataset below)
+# =============================================================================
+training:
+  epochs:           150
+  lr:               0.0005
+  batch_size:       2
+  num_points:       16000
+  weight_decay:     0.01
+  grad_clip:        1.0
+  num_workers:      0                     # 0 = safer on some systems
+  pin_memory:       true
+  val_split:        0.8                   # fraction used for training
+
+  # LR schedule
+  warmup_epochs:    5
+
+  # Loss function
+  loss:
+    focal_weight: 1.0
+    dice_weight:  1.5
+    gamma:        2.0
+
+  # Class weights (manual prior x data-driven blend)
+  manual_class_weights:
+    background: 0.5
+    trunk:      15.0
+    branch:     0.3
+    pole:       10.0
+  manual_blend_ratio: 0.6
+
+  # Trunk-aware oversampling
+  trunk_oversample:
+    enabled:       true
+    trunk_label:   1
+    target_ratio:  0.15
+    max_repeat:    5
+    min_trunk_pct: 0.02
+
+  # Data augmentation
+  augmentation:
+    yaw_rotation:    true
+    scale_range:     [0.9, 1.1]
+    jitter_std:      0.002
+    mirror_x:        true
+    color_jitter:    0.02
+
+  # Checkpoint saving
+  save_on_trunk_gain: 0.02
+
+# =============================================================================
+# INFERENCE
+# =============================================================================
+inference:
+  num_points:     16000
+  tta_rotations:  4
+  geo_radius:     0.05
+  chunk_overlap:  0.50
+  min_chunk_size: 512
+
+# =============================================================================
+# GEOMETRIC FEATURES (compute_train.py)
+# =============================================================================
+geometric_features:
+  radius:        0.05
+  min_neighbors: 4
+  backend: "scipy"
+
+# =============================================================================
+# PREPROCESSING — point cloud cleaning (preprocess.py)
+# =============================================================================
+preprocessing:
+  voxel_size_m:         0.004
+  radius_nb_points:     2
+  radius_check_m:       0.010
+  nb_neighbors:         10
+  std_ratio:            6.0
+  dbscan_eps_m:         0.08
+  dbscan_min_pts:       10
+  dbscan_keep_top_n:    3
+  normal_radius_m:      0.020
+  normal_max_nn:        20
+  normal_orient_k:      8
+  ground_cutoff_frac:   0.20
+  double_wall_factor:   1.5
+
+  # Augmentation for 2D preprocessing (RGB images)
+  image_augmentation:
+    enabled: true
+    horizontal_flip: 0.5
+    rotation_limit: 15
+    brightness_limit: 0.2
+    contrast_limit: 0.2
+    hue_shift_limit: 10
+
+# =============================================================================
+# SKELETONIZATION (scripts/skeletonize.py)
+# =============================================================================
+skeletonization:
+  method: "mst_height_stratified"
+
+  # Height-stratified MST parameters
+  voxel_size_m:       0.01
+  n_layers:           120
+  layer_overlap:      2.0
+  dbscan_eps_m:       0.12
+  dbscan_min_pts:     3
+  knn_k:              8
+  max_edge_length_m:  0.25
+
+  # LBC parameters (only if method=lbc, requires pc-skeletor)
+  lbc:
+    init_contraction:    1.0
+    init_attraction:     0.5
+    max_contraction:     2048
+    max_attraction:      1024
+    termination_ratio:   0.003
+    max_iteration_steps: 20
+    downsample_voxel:   -1
+    filter_nb_neighbors: 20
+    filter_std_ratio:    2.0
+
+  # Post-processing
+  min_branch_length_m:  0.02
+
+# =============================================================================
+# PRUNING RULES (scripts/pruning_rules.py)
+# =============================================================================
+pruning_rules:
+  narrow_angle_threshold_deg:           40.0
+  max_diameter_ratio:                   0.30
+  water_sprout_angle_from_vertical_deg: 20.0
+  water_sprout_min_order:               1
+  downward_angle_from_vertical_deg:     140.0
+  crossing_distance_m:                  0.05
+  crossing_angle_threshold_deg:         30.0
+  competing_leader_height_fraction:     0.70
+  competing_leader_min_diameter_ratio:  0.50
+  min_branch_length_m:                  0.03
+  max_removal_fraction:                 0.25
+
+# =============================================================================
+# CUTTING POINT DETECTION
+# =============================================================================
+cutting_point:
+  model: "gnn"
+  skeleton_method: "zhang"
+
+  pruning_geometry:
+    cut_angle_deg: [45, 60]
+    distance_from_bud_mm: [5, 10]
+    max_branch_diameter_mm: 30
+
+  training:
+    epochs: 80
+    batch_size: 16
+    learning_rate: 1.0e-4
+    loss_weights:
+      regression: 1.0
+      classification: 0.5
+
+  evaluation:
+    distance_thresholds_mm: [5, 10, 15]
+
+# =============================================================================
+# SYNTHETIC DATA
+# =============================================================================
+synthetic:
+  enabled: true
+  output_dir: "data/raw/synthetic"
+  num_samples: 5000
+  renderer: "blender"
+  tree_generator: "l_system"
+  domain_randomization:
+    textures: true
+    lighting: true
+    camera_params: true
+    backgrounds: true
+
+# =============================================================================
+# QUALITY CHECKS
+# =============================================================================
+quality:
+  enabled: true
+  expected_min_points: 30000
+  expected_max_points: 250000
+
+# =============================================================================
+# DATA COLLECTION (GUI)
+# =============================================================================
+collection:
+  output_dir: "data/raw/stereo_pairs"
+  naming_template: "{:04d}_{side}.png"
+  metadata_fields:
+    - timestamp
+    - location
+    - weather
+    - tree_id
+    - tree_variety
+    - pruning_state
+
+# =============================================================================
+# CAMERA DEFAULTS
+# =============================================================================
+camera:
+  model: "IDS U3-31R0CP-C-HQ Rev.2.2"
+  resolution: [5120, 3840]
+  fps: 20
+  stereo_baseline_mm: 175
+  pixel_size_um: 2.74
+  lens_focal_length_mm: null
+
+calibration:
+  checkerboard_size: [9, 6]
+  square_size_mm: 25.0
+  calibration_dir: "data/raw/calibration"
+
+# =============================================================================
+# DATASETS — one section per data source
+# =============================================================================
+datasets:
+
+  # -- HOPS benchmark (apple trees, labelled) --------------------------------
+  hops:
+    description: "HOPS apple tree benchmark — labelled point clouds"
+    type: "labelled"
+    data_dir: "hops/demo_output/pointcept_precomputed"
+    checkpoint_dir: "models/litept_v4"
+
+    training:
+      epochs:      150
+      batch_size:  2
+      num_points:  16000
+      lr:          0.0005
+      augment:     true
+
+    inference:
+      num_points:  16000
+      tta:         4
+      output_dir:  "output/litept_v4"
+      checkpoint:  "models/litept_v4/best_model.pth"
+
+  # -- ZED stereo camera (pear orchard) --------------------------------------
+  zed:
+    description: "ZED 2i stereo camera — pear orchard winter scans"
+    type: "pseudo_label"
+
+    svo_files:
+      - path:   "data/Peren_2_old/ZED/HD2K_SN32394865_13-24-37.svo2"
+        output: "svo1"
+      - path:   "data/Peren_2_old/ZED/HD2K_SN32394865_13-24-59.svo2"
+        output: "svo2"
+      - path:   "data/Peren_2_old/ZED-2i_SN32394865_2026-01-23_13-43-41.svo2"
+        output: "svo3"
+
+    extraction:
+      every_n_frames:    15
+      every_n_frames_short: 5
+      short_threshold_frames: 300
+      min_valid_points:  5000
+      max_invalid_pct:   92.0
+      depth_mode:        "NEURAL_PLUS"
+      depth_min_m:       0.5
+      depth_max_m:       5.0
+      coordinate_system: "RIGHT_HANDED_Y_UP"
+
+    preprocessed_dirs:
+      - "data/extracted_svo/svo1/preprocessed"
+      - "data/extracted_svo/svo2/preprocessed"
+      - "data/extracted_svo/svo3/preprocessed"
+
+    data_dir: "hops/demo_output/pointcept_zed_precomputed"
+    checkpoint_dir: "models/litept_zed"
+
+    camera:
+      focal_length_x:    700.0
+      focal_length_y:    700.0
+      principal_point_x: 640.0
+      principal_point_y: 360.0
+      baseline_m:        0.120
+      depth_is_metric:   true
+      depth_scale:       1.0
+
+    training:
+      epochs:      50
+      batch_size:  2
+      num_points:  16000
+      lr:          0.0002
+      augment:     true
+      pretrained_checkpoint: "models/litept_v4/best_model.pth"
+
+    inference:
+      num_points:  16000
+      tta:         4
+      output_dir:  "output/litept_zed"
+      checkpoint:  "models/litept_zed/best_model.pth"
+
+  # -- IDS stereo camera (pear orchard) --------------------------------------
+  ids:
+    description: "IDS U3-31R0CP stereo — pear orchard, FoundationStereo depth"
+    type: "pseudo_label"
+
+    camera:
+      focal_length_x:    1450.8
+      focal_length_y:    1450.8
+      principal_point_x: 640.0
+      principal_point_y: 360.0
+      baseline_m:        0.1343
+      depth_is_metric:   true
+      depth_scale:       1.0
+
+    data_root: "data/Combined_Depth"
+    session_prefixes:
+      - "depth_2"
+      - "depth_3"
+
+    reconstruction:
+      depth_min_m:  0.5
+      depth_max_m:  3.5
+      pixel_step:   1
+      attach_color: true
+
+    preprocessing:
+      voxel_size_m:    0.002
+      sor_nb_neighbors: 20
+      sor_std_ratio:   2.0
+      crop_enabled:    true
+      crop_x_min: -1.5
+      crop_x_max:  1.5
+      crop_y_min: -2.0
+      crop_y_max:  1.5
+      crop_z_min:  0.5
+      crop_z_max:  3.5
+
+    data_dir: "hops/demo_output/pointcept_ids_precomputed"
+    checkpoint_dir: "models/litept_ids"
+
+    training:
+      epochs:      50
+      batch_size:  2
+      num_points:  16000
+      lr:          0.0002
+      augment:     true
+      pretrained_checkpoint: "models/litept_v4/best_model.pth"
+
+    inference:
+      num_points:  16000
+      tta:         4
+      output_dir:  "output/litept_ids"
+      checkpoint:  "models/litept_ids/best_model.pth"
+
+
+  #-- Branch_v2  (public dataset) --------------------------------------
+  branch_v2:
+    description: "BRANCH_v2 pear tree pruning — 101 annotated clouds"
+    type: "labelled"
+    data_dir: "src/data/precomputed/branch_v2_ALL"
+    checkpoint_dir: "models/litept_branch_v2"
+    training:
+      epochs: 100
+      batch_size: 4
+      num_points: 32000
+      lr: 0.0005
+      augment: true
+    inference:
+      num_points: 32000    #16000
+      tta: 4
+      output_dir: "output/litept_branch_v2"
+      checkpoint: "models/litept_branch_v2/best_model.pth"

@@ -1,0 +1,90 @@
+# =============================================================================
+# Plan B2: Mask2Former RGB+Depth Segmentation — Configuration
+# =============================================================================
+#   1. Architecture: Mask2Former (instance-aware segmentation)
+#   2. Fusion: Early fusion (4-channel RGBD input)
+#   3. Novelty: 3D lifting of 2D masks using depth maps
+# =============================================================================
+
+# ---- Data ----
+data:
+  # IDS stereo image directories
+  rgb_dir: "/home/student/Paren/data/raw/annotations/real_images"
+  depth_dir: "/home/student/Paren/data/Combined_Depth"
+  annotation_dir: "/home/student/Paren/data/raw/annotations/mask"
+
+  # Output for prepared RGBD dataset
+  dataset_dir: "./data/rgbd_dataset"
+
+  # Class definitions (6 classes from project spec)
+  classes:
+    - "background"           # 0
+    - "support_wooden_pole"  # 1
+    - "wire"                 # 2
+  num_classes: 3
+
+  # Train/val/test split
+  train_ratio: 0.7
+  val_ratio: 0.15
+  test_ratio: 0.15
+
+  # Image size for training
+  img_size: 512
+
+# ---- Model ----
+model:
+  # Mask2Former with Swin-T backbone (lighter than Swin-L, good for fine-tuning)
+#  name: "facebook/mask2former-swin-tiny-ade-semantic"
+#  backbone: "swin-tiny"
+  fusion: "rgb_only"
+
+  
+  # Depth fusion method
+  # "early": concatenate depth as 4th channel (RGBD → modify first conv)
+  # "late": separate encoders for RGB and D, fuse at decoder
+#  fusion: "early" # should uncomment with #  name: "facebook/mask2former-swin-tiny-ade-semantic" and ##  backbone: "swin-tiny"
+
+# ---- Training ----
+training:
+  batch_size: 4
+  epochs: 100
+  learning_rate: 0.00005
+  weight_decay: 0.01
+  scheduler: "cosine"
+  warmup_epochs: 5
+  
+  # Class weights (background is ~98% of pixels)
+  use_class_weights: true
+  
+  # Augmentation
+  augmentation:
+    horizontal_flip: true
+    vertical_flip: false
+    random_crop: true
+    color_jitter: true
+    random_rotation: 15  # degrees
+
+  # Checkpointing
+#  save_dir: "./models/mask2former_rgbd"
+  save_dir: "./models/rgb_only"
+  save_best_only: true
+
+# ---- Evaluation ----
+evaluation:
+  metrics:
+    - "miou"
+    - "per_class_iou"
+    - "precision"
+    - "recall"
+    - "f1"
+
+# ---- 3D Lifting (novelty) ----
+lifting_3d:
+  enabled: true
+  # Camera intrinsics for IDS (full resolution)
+  fx: 5192.45
+  fy: 5192.45
+  cx: 2290.31
+  cy: 3496.15
+  # Output 3D labeled point cloud
+  output_dir: "./output/3d_segmentation2"
